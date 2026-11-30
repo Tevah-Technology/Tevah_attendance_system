@@ -89,6 +89,7 @@ function analyzePunchSequence(punches) {
   const ordered = [...punches].filter(p => p && p.timestamp && ['IN','OUT'].includes(p.punchType))
     .sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
   const anomalies = unknowns.map(p => ({ type: 'UNRESOLVED_DEVICE_PUNCH', timestamp: p.timestamp }));
+  for (const p of punches) if (p?.punchTypeHistory?.some(h => h.actorId === 'SYSTEM_INFERENCE')) anomalies.push({type:'INFERRED_DEVICE_IN_REVIEW', timestamp:p.timestamp});
   let open = null;
   for (const p of ordered) {
     if (p.punchType === 'IN') {

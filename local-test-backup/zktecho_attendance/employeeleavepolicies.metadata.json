@@ -1,0 +1,1 @@
+{"indexes":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"},{"v":{"$numberInt":"2"},"key":{"employeeId":{"$numberInt":"1"},"year":{"$numberInt":"1"}},"name":"employeeId_1_year_1","background":true,"unique":true}],"uuid":"d13fbdc56db94c07baec411fdcc3f19f","collectionName":"employeeleavepolicies","type":"collection"}

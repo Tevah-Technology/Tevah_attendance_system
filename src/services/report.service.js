@@ -418,7 +418,12 @@ function makeDaySummary(
     : (clockState === 'CLOCKED_OUT' || clockState === 'NOT_CLOCKED_IN'
         ? false : null);
 
+  // Display-only elapsed time; never feed an open interval into payroll/OT.
+  const openInterval = intervals.find(it => it.open);
+  const liveOpenMinutes = checkedIn && openInterval ? Math.max(0, Math.floor((nowForReport - new Date(openInterval.in))/60000)) : 0;
   return withAttendanceDisplay({
+    liveOpenMinutes,
+    liveWorkedMinutes: workedMinutes + liveOpenMinutes,
     date: startOfDay(date),
     timezone: employee.timezone || null,
     attendanceDate: require('../utils/employee-time').labelKey(date),

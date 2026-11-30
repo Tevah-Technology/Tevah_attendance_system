@@ -700,10 +700,8 @@ async function getAttendanceLogs() {
     : (result?.data || []);
 
   // The standard 40-byte TCP record does not reliably carry an IN/OUT state.
-  // Preserve the device verification method (fingerprint/card/etc.) and derive
-  // a chronological punch direction per user for this response. The attendance
-  // service performs the same derivation when persisting records.
-  const counters = new Map();
+  // Preserve verification mode and show unresolved direction honestly.
+  // The attendance service classifies records against combined history.
   const sorted = [...rows].sort((a, b) => {
     const ta = new Date(a.recordTime ?? a.attTime ?? a.timestamp).getTime();
     const tb = new Date(b.recordTime ?? b.attTime ?? b.timestamp).getTime();
@@ -711,19 +709,16 @@ async function getAttendanceLogs() {
   });
 
   return sorted.map((row) => {
-    const userId = String(row.deviceUserId ?? row.userId ?? row.userid ?? row.userSn ?? '').trim();
     const explicitState = row.attState ?? row.inOutStatus ?? row.state ?? row.status ?? null;
-    const key = userId;
-    const count = counters.get(key) || 0;
-    const punchType = stateToPunchType(explicitState, count);
-    counters.set(key, count + 1);
+    const known = explicitState !== null && explicitState !== undefined && explicitState !== '' && [0,1,2,3,4,5].includes(Number(explicitState));
+    const punchType = known ? stateToPunchType(explicitState) : 'UNKNOWN';
 
     return {
       ...row,
       source: 'DEVICE',
       punchType,
       attendanceState: explicitState,
-      attendanceStateLabel: attendanceStateLabel(explicitState),
+      attendanceStateLabel: known ? attendanceStateLabel(explicitState) : 'Unresolved',
       verificationLabel: verificationLabel(row.verifyMode ?? row.verificationMode ?? row.verify),
     };
   });

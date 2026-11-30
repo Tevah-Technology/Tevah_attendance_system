@@ -39,6 +39,7 @@ const attendanceSchema = new mongoose.Schema({
   originalTimestamp: {type:Date,default:null},
   originalSource: {type:String,default:null},
   correctionHistory: [{oldTimestamp:Date,newTimestamp:Date,reason:String,actorId:String,at:Date}],
+  punchTypeHistory: [{ oldType: String, newType: String, reason: String, actorId: String, at: Date }],
   correctionReason: { type: String, default: '' },
   correctedAt: { type: Date, default: null },
 
