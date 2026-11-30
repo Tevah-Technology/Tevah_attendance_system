@@ -240,7 +240,7 @@ const PERMISSION_CATALOG = MODULES.flatMap(module => module.permissions.map(([ke
   module: module.key,
   moduleName: module.name,
   sensitive: [
-    'attendance.correct_punch', 'attendance.deduct_hours',
+    'attendance.create', 'attendance.correct_punch', 'attendance.deduct_hours',
     'employees.delete', 'attendance.delete', 'attendance.override', 'attendance.compensate',
     'attendance.compensation.approve', 'attendance.compensation.revoke',
     'device.users.delete', 'device.time.edit', 'device.console.access',

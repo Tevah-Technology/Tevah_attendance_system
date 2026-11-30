@@ -199,6 +199,7 @@ router.post('/compensations/:id/revoke', p('attendance.compensation.revoke'), co
 router.get('/attendance-adjustments', p('attendance.view'), attendanceAdjustment.list);
 router.post('/attendance-adjustments', p('attendance.deduct_hours'), attendanceAdjustment.create);
 router.post('/attendance-adjustments/:id/revoke', p('attendance.deduct_hours'), attendanceAdjustment.revoke);
+router.post('/attendance/manual', p('attendance.create'), require('../controllers/manual-attendance.controller').create);
 router.put('/attendance/:id', p('attendance.correct_punch'), attendance.update);
 
 // ============================================================

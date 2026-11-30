@@ -20,7 +20,7 @@ const attendanceSchema = new mongoose.Schema({
   // AUTO = automatic checkout, MANUAL_ADMIN = administrator correction.
   source: {
     type: String,
-    enum: ['DEVICE', 'WEB', 'AUTO', 'AUTO_LUNCH_RETURN', 'MANUAL_ADMIN'],
+    enum: ['DEVICE', 'WEB', 'AUTO', 'AUTO_LUNCH_RETURN', 'MANUAL_ADMIN', 'MANUAL_MANAGER'],
     default: 'DEVICE',
     index: true
   },
@@ -36,6 +36,7 @@ const attendanceSchema = new mongoose.Schema({
   // Useful for the UI and reports without changing historical punch data.
   isAutoCheckout: { type: Boolean, default: false },
 
+  manualEntry: { actorId: String, actorEmail: String, actorRole: String, reason: String, at: Date },
   originalTimestamp: {type:Date,default:null},
   originalSource: {type:String,default:null},
   correctionHistory: [{oldTimestamp:Date,newTimestamp:Date,reason:String,actorId:String,at:Date}],
