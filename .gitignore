@@ -6,3 +6,10 @@ backups/
 __MACOSX/
 .vercel
 .env*.local
+
+# Private database backups
+local-test-backup/
+backups/
+*.bson
+.env
+*.backup

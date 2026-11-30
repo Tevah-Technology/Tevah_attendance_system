@@ -1,1 +1,0 @@
-{"indexes":[{"v":{"$numberInt":"2"},"key":{"_id":{"$numberInt":"1"}},"name":"_id_"},{"v":{"$numberInt":"2"},"key":{"employeeId":{"$numberInt":"1"},"sourceDate":{"$numberInt":"1"}},"name":"unique_employee_overtime_day","background":true,"unique":true}],"uuid":"9902d872927847af833f1e8a9d04a774","collectionName":"overtimebalances","type":"collection"}

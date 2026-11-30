@@ -2,7 +2,7 @@
 
 const DATE_PERMISSION = 'attendance.date.select';
 const INDEPENDENT_PERMISSIONS = [
-  'attendance.correct_punch', 'attendance.deduct_hours', DATE_PERMISSION,
+  'attendance.create', 'attendance.correct_punch', 'attendance.deduct_hours', DATE_PERMISSION,
 ];
 
 function canSelectAttendanceDate(access) {
