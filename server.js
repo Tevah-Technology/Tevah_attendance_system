@@ -604,7 +604,12 @@ async function bootstrap() {
       }
     );
 
-    startSchedulers();
+    if (process.env.ENABLE_SCHEDULERS !== 'false') {
+      startSchedulers();
+      console.log('[SCHEDULER] Enabled');
+    } else {
+      console.log('[SCHEDULER] Disabled for local testing');
+    }
 
   } catch (err) {
     console.error(

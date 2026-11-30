@@ -85,3 +85,12 @@ test('duplicate OUT punches are flagged for source-day verification', () => {
  assert.equal(r.requiresAttendanceReview,true);
  assert.ok(r.sequenceAnomalies.some(a=>a.type==='UNMATCHED_OUT'));
 });
+test('live elapsed time is separately exposed without crediting incomplete sessions', () => {
+ const now = new Date();
+ const first = new Date(+now-12*60000);
+ // Avoid asserting current-day live time across midnight.
+ if (first.getDate() !== now.getDate()) return;
+ const row = makeDaySummary(now,[{timestamp:first,punchType:'IN',source:'DEVICE'}],{employeeId:'T002',name:'Example'},shift,null,rule,{},[]);
+ assert.equal(row.workedMinutes,0);
+ assert.ok(row.liveWorkedMinutes>=12 && row.liveWorkedMinutes<=13);
+});

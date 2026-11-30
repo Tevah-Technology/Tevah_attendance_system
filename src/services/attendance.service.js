@@ -136,7 +136,7 @@ async function getRequiredMinutes(employee, date = new Date()) {
 }
 
 async function getLatestEmployeePunch(employeeId, before = null) {
-  const filter = { employeeId: String(employeeId) };
+  const filter = { employeeId: String(employeeId), punchType: { $in: ['IN', 'OUT'] } };
   if (before) filter.timestamp = { $lt: before };
   return Attendance.findOne(filter).sort({ timestamp: -1, _id: -1 }).lean();
 }
@@ -200,7 +200,8 @@ async function createPunchUnlocked({
   workCode = null,
   rawRecordHex = null,
   explicitPunchType = null,
-  allowDeviceSequence = false
+  allowDeviceSequence = false,
+  inferenceReason = null
 }) {
   if (!employee?.employeeId) throw new Error('Employee profile is required');
 
@@ -255,6 +256,7 @@ async function createPunchUnlocked({
     workCode,
     rawRecordHex,
     rawData,
+    ...(inferenceReason ? { punchTypeHistory: [{ oldType: 'UNKNOWN', newType: punchType, reason: inferenceReason, actorId: 'SYSTEM_INFERENCE', at: new Date() }] } : {}),
     source,
     autoCheckoutAt,
     sessionId: resolvedSessionId,
@@ -291,56 +293,83 @@ async function saveAttendanceLog(rawLog, options = {}) {
   const employee = await getEmployeeByDevice(normalized.userId, normalized.userSn);
   const employeeId = employee?.employeeId || normalized.userId;
 
-  // Merge F28 and web/AUTO events into one chronological state machine.
-  // Explicit F28 states win. If the terminal does not provide a reliable
-  // state, infer IN/OUT from the latest event before this timestamp, including
-  // web and automatic punches.
-  const hasExplicitState = normalized.state !== null && normalized.state !== undefined && normalized.state !== '' && Number.isFinite(Number(normalized.state));
-  let punchType = options.punchType || null;
-  if (!punchType && hasExplicitState) punchType = stateToPunchType(normalized.state, 0);
-  if (!punchType) {
-    const laterAtTime = await Attendance.exists({ employeeId, timestamp: { $gt: normalized.timestamp } });
-    if (laterAtTime) {
-      // Don't guess whether a delayed terminal punch is IN or OUT after
-      // synthetic/checkpoint punches exist. Preserve raw evidence for review.
-      punchType = 'UNKNOWN';
-    } else {
-      const previousAtTime = await getLatestEmployeePunch(employeeId, normalized.timestamp);
-      punchType = previousAtTime?.punchType === 'IN' ? 'OUT' : 'IN';
+  return withPunchLock(employeeId, async () => {
+    const duplicate = await Attendance.findOne({ deviceIp: config.ip, userId: normalized.userId, timestamp: normalized.timestamp }).lean();
+    if (duplicate) return { duplicate: true, record: duplicate };
+
+    // Merge F28 and web/AUTO events into one chronological state machine.
+    // Explicit F28 states win. If the terminal does not provide a reliable
+    // state, infer IN/OUT from the latest event before this timestamp, including
+    // web and automatic punches.
+    const hasExplicitState = normalized.state !== null && normalized.state !== undefined && normalized.state !== '' && [0, 1, 2, 3, 4, 5].includes(Number(normalized.state));
+    let punchType = options.punchType || null;
+    let inferenceReason = null;
+    if (!punchType && hasExplicitState) punchType = stateToPunchType(normalized.state, 0);
+    if (!punchType) {
+      const laterAtTime = await Attendance.exists({ employeeId, timestamp: { $gt: normalized.timestamp } });
+      if (laterAtTime) {
+        // Don't guess whether a delayed terminal punch is IN or OUT after
+        // synthetic/checkpoint punches exist. Preserve raw evidence for review.
+        punchType = 'UNKNOWN';
+        // Only apply the explicitly enabled policy to newly imported events.
+        // Existing UNKNOWN records remain unchanged until an operator confirms them.
+        if (employee && process.env.F28_RECONCILE_FIRST_WEB_IN === 'true') {
+          const day = employeeLabel(normalized.timestamp, employee);
+          const dayStart = atLabel(day, '00:00', employee);
+          const dayEnd = atLabel(day, '00:00', employee, 1);
+          const previous = await Attendance.findOne({ employeeId, timestamp: { $lte: normalized.timestamp } }).sort({ timestamp: -1, _id: -1 }).lean();
+          const next = await Attendance.findOne({ employeeId, timestamp: { $gt: normalized.timestamp } }).sort({ timestamp: 1, _id: 1 }).lean();
+          if (next && next.source === 'WEB' && next.punchType === 'IN') {
+            const a = await getScheduledCheckoutAt(normalized.timestamp, employee);
+            const z = await getScheduledCheckoutAt(next.timestamp, employee);
+            const bounds = await getShiftBoundaries(employee, normalized.timestamp);
+            const crossesLunch = bounds.lunchValid && normalized.timestamp < bounds.lunchEnd && new Date(next.timestamp) >= bounds.lunchStart;
+            const sameBoundary = !crossesLunch && (!a || !z ? a === z : +a === +z) && (!a || a > new Date(next.timestamp));
+            if (require('../utils/cross-source').canReconcileFirstIn({ previous, next, timestamp: normalized.timestamp, dayStart, dayEnd, sameBoundary })) {
+              punchType = 'IN';
+              inferenceReason = 'Inferred first device IN before first WEB IN; verify against terminal evidence';
+            }
+          }
+        }
+      } else {
+        const previousAtTime = await getLatestEmployeePunch(employeeId, normalized.timestamp);
+        punchType = previousAtTime?.punchType === 'IN' ? 'OUT' : 'IN';
+      }
     }
-  }
 
-  if (!employee) {
-    console.warn(`F28 punch received for unlinked user ${normalized.userId}; saving it as employee ${employeeId}`);
-  }
+    if (!employee) {
+      console.warn(`F28 punch received for unlinked user ${normalized.userId}; saving it as employee ${employeeId}`);
+    }
 
-  if (punchType === 'IN' && await isBlockedLunchIn(employee || { employeeId }, normalized.timestamp)) {
-    try {
-      await RejectedPunch.updateOne(
-        { deviceIp: config.ip, userId: normalized.userId, timestamp: normalized.timestamp },
-        { $setOnInsert: { deviceIp: config.ip, userId: normalized.userId,
-          employeeId, timestamp: normalized.timestamp, attemptedPunchType: 'IN',
-          reason: 'LUNCH_CLOCK_IN_BLOCKED', rawData: normalized.rawData } }, { upsert: true });
-    } catch (error) { if (error.code !== 11000) throw error; }
-    return { skipped: 1, blocked: true, reason: 'LUNCH_CLOCK_IN_BLOCKED' };
-  }
+    if (punchType === 'IN' && await isBlockedLunchIn(employee || { employeeId }, normalized.timestamp)) {
+      try {
+        await RejectedPunch.updateOne(
+          { deviceIp: config.ip, userId: normalized.userId, timestamp: normalized.timestamp },
+          { $setOnInsert: { deviceIp: config.ip, userId: normalized.userId,
+            employeeId, timestamp: normalized.timestamp, attemptedPunchType: 'IN',
+            reason: 'LUNCH_CLOCK_IN_BLOCKED', rawData: normalized.rawData } }, { upsert: true });
+      } catch (error) { if (error.code !== 11000) throw error; }
+      return { skipped: 1, blocked: true, reason: 'LUNCH_CLOCK_IN_BLOCKED' };
+    }
 
-  return createPunch({
-    employee: employee || { employeeId, name: '' },
-    punchType,
-    explicitPunchType: punchType,
-    allowDeviceSequence: true,
-    timestamp: normalized.timestamp,
-    source: 'DEVICE',
-    state: normalized.state,
-    attendanceState: normalized.attendanceState,
-    verificationMode: normalized.verificationMode,
-    verificationLabelText: normalized.verificationLabel,
-    workCode: normalized.workCode,
-    rawRecordHex: normalized.rawRecordHex,
-    rawData: normalized.rawData,
-    userId: normalized.userId,
-    userSn: normalized.userSn
+    return createPunchUnlocked({
+      employee: employee || { employeeId, name: '' },
+      punchType,
+      explicitPunchType: punchType,
+      allowDeviceSequence: true,
+      inferenceReason,
+      timestamp: normalized.timestamp,
+      source: 'DEVICE',
+      state: normalized.state,
+      attendanceState: normalized.attendanceState,
+      verificationMode: normalized.verificationMode,
+      verificationLabelText: normalized.verificationLabel,
+      workCode: normalized.workCode,
+      rawRecordHex: normalized.rawRecordHex,
+      rawData: normalized.rawData,
+      userId: normalized.userId,
+      userSn: normalized.userSn
+    });
   });
 }
 
@@ -544,6 +573,7 @@ async function getTodayStatus(employeeId) {
 async function rescheduleOpenSessions() {
   const rule = await getRule();
   const latest = await Attendance.aggregate([
+    { $match: { punchType: { $in: ['IN', 'OUT'] } } },
     { $sort: { employeeId: 1, timestamp: -1, _id: -1 } },
     { $group: { _id: '$employeeId', punch: { $first: '$$ROOT' } } },
     { $match: { 'punch.punchType': 'IN' } }
@@ -704,9 +734,17 @@ async function startRealtimeListener() {
     if (typeof device.getRealTimeLogs !== 'function') {
       throw new Error('getRealTimeLogs is not available in this node-zklib build');
     }
-    await device.getRealTimeLogs((log) => {
-      saveAttendanceLog(log).catch((error) =>
-        console.error('Realtime attendance error:', error.message));
+    await device.getRealTimeLogs(async (log) => {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        try { await saveAttendanceLog(log); return; }
+        catch (error) {
+          if (error.statusCode !== 409 || attempt === 5) {
+            console.error('Realtime attendance error; polling will retry:', error.message);
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+        }
+      }
     });
     console.log('ZKTeco real-time attendance listener started');
     return device;
@@ -733,5 +771,7 @@ module.exports = {
   getEmployeeShift,
   getRequiredMinutes,
   getRule,
-  getScheduledCheckoutAt
+  getScheduledCheckoutAt,
+  isBlockedLunchIn,
+  withPunchLock
 };

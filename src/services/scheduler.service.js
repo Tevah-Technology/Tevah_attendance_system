@@ -20,7 +20,7 @@ const ms = (key, fallback, minimum = 10000) => {
   return Number.isFinite(value) && value > 0 ? Math.max(minimum, value) : fallback;
 };
 
-const syncInterval = ms('SYNC_INTERVAL_MS', 300000);
+const syncInterval = ms('SYNC_INTERVAL_MS', 60000);
 const retryInterval = ms('ZK_RECONNECT_INTERVAL_MS', 30000);
 const checkoutInterval = ms('AUTO_CHECKOUT_CHECK_INTERVAL_MS', 30000);
 
@@ -43,6 +43,11 @@ async function runDeviceCycle() {
     const result = await syncAttendance();
     console.log('[F28] Attendance sync:', result);
     consecutiveSyncFailures = 0;
+    if (result.failed > 0) nextDelay = retryInterval;
+    if (realtimeDevice) {
+      const socket = realtimeDevice.connectionType === 'tcp' ? realtimeDevice.zklibTcp?.socket : realtimeDevice.zklibUdp?.socket;
+      if (!socket || socket.destroyed) await stopRealtimeListener();
+    }
     if (process.env.ABSENCE_DEDUCTION_ENABLED === "true" && result.failed === 0 && result.skipped === 0 && Date.now()-lastAbsenceRun >= 3600000) {
       lastAbsenceRun = Date.now();
       require("./absence-deduction.service").reconcile({apply:true}).then(changes=>console.log("[Absence deductions] changes:",changes.length)).catch(e=>console.error("[Absence deductions]",e.message));
