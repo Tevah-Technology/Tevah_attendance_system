@@ -80,31 +80,7 @@ async function login(req, res) {
 }
 
 
-async function generateEmployeeId() {
-  // Generate a readable EMP### identifier. Retry-safe against the unique
-  // employeeId index if two registrations happen at nearly the same time.
-  const employees = await Employee.find(
-    { employeeId: { $regex: /^EMP\d+$/i } },
-    { employeeId: 1 }
-  ).lean();
-
-  let max = 0;
-  for (const employee of employees) {
-    const match = String(employee.employeeId || '').match(/^EMP(\d+)$/i);
-    if (!match) continue;
-    const value = Number(match[1]);
-    if (Number.isInteger(value) && value > max) max = value;
-  }
-
-  for (let offset = 1; offset <= 1000; offset++) {
-    const value = max + offset;
-    const employeeId = `EMP${String(value).padStart(3, '0')}`;
-    const exists = await Employee.exists({ employeeId });
-    if (!exists) return employeeId;
-  }
-
-  throw new Error('Unable to allocate a new employee ID');
-}
+const { generateEmployeeId } = require('../services/employee-id.service');
 
 async function register(req, res) {
   let createdEmployee = null;
