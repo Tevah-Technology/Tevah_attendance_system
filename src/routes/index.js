@@ -167,6 +167,7 @@ router.post('/device/sync/users', p('device.sync'), device.syncUsers);
 // EMPLOYEES
 // ============================================================
 router.get('/employees', p('employees.view'), employee.list);
+router.get('/employees/next-id', p('employees.create'), employee.nextId);
 router.post('/employees', p('employees.create'), employee.create);
 router.post('/employees/sync-to-device', p('employees.sync'), employee.syncAllToDevice);
 router.get('/employees/:id/login', p('employees.view'), employee.getLogin);

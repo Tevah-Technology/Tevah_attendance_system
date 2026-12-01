@@ -1,4 +1,5 @@
-const { Employee, AdminUser, Role, Settings } = require('../models');
+const { generateEmployeeId, previewEmployeeId, initialize } = require('../services/employee-id.service');
+const { Employee, AdminUser, Role, Settings, Shift } = require('../models');
 const deviceService = require('../services/device.service');
 const { restrictEmployeeFilter, assertEmployeeAllowed } = require('../services/access-scope.service');
 const { hashPassword } = require('../services/auth.service');
@@ -265,12 +266,20 @@ async function getOne(req, res) {
 // Does NOT automatically write to F28.
 // ============================================================
 
+function canRegister(req) {
+  return req.access?.roleCode === 'SUPER_ADMIN' || req.access?.dataScope?.type === 'ALL';
+}
+async function nextId(req, res) {
+  if (!canRegister(req)) return res.status(403).json({ success: false, message: 'Employee registration requires all-employee data scope' });
+  try { return res.json({ success: true, employeeId: await previewEmployeeId() }); }
+  catch (error) { return res.status(500).json({ success: false, message: 'Unable to preview employee ID' }); }
+}
 async function create(req, res) {
   let employee = null;
   let login = null;
 
   try {
-    if (req.body.employeeId && !(await assertEmployeeAllowed(req, req.body.employeeId)) && req.access?.dataScope?.type !== 'ALL') {
+    if (!canRegister(req)) {
       return res.status(403).json({ success: false, message: 'Employee is outside your assigned data scope', code: 'SCOPE_FORBIDDEN' });
     }
 
@@ -285,7 +294,28 @@ async function create(req, res) {
 
     if (Object.keys(employeeData).some(k => /^(timezone|ruleProfileId|ruleOverrides|holidayCalendarAssignments)(\.|$)/.test(k))) return res.status(400).json({success:false,message:'Create the employee first, then use the attendance-configuration endpoint'});
     validateAvatarFields(employeeData);
-    employee = await Employee.create(employeeData);
+    // The preview is never trusted as an allocation. The server assigns both IDs.
+    delete employeeData.employeeId;
+    delete employeeData.deviceUid;
+    delete employeeData.deviceUserId;
+    delete employeeData.f28Uid;
+    delete employeeData.f28UserId;
+    if (typeof employeeData.shift === 'string' && !employeeData.shiftId) {
+      const shift = await Shift.findOne({ name: employeeData.shift, active: true }).select('_id').lean();
+      if (shift) employeeData.shiftId = shift._id;
+    }
+    delete employeeData.shift;
+    // Validate before reserving a sequence number.
+    await new Employee({ ...employeeData, employeeId: 'EMP000' }).validate();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const employeeId = await generateEmployeeId();
+      try {
+        employee = await Employee.create({ ...employeeData, employeeId });
+        break;
+      } catch (error) {
+        if (error.code !== 11000 || !error.keyPattern?.employeeId || attempt === 4) throw error;
+      }
+    }
 
     if (shouldCreateLogin === true) {
       const chosenPassword = String(loginPassword || password || '');
@@ -348,6 +378,10 @@ async function update(req, res) {
     // An employee's personnel email and their application login email must not
     // diverge when edited from the employee details screen.
     const changes = { ...(req.body || {}) };
+    if (Object.prototype.hasOwnProperty.call(changes, 'employeeId') && changes.employeeId !== original.employeeId) {
+      return res.status(400).json({ success: false, message: 'Employee ID cannot be changed' });
+    }
+    delete changes.employeeId;
     validateAvatarFields(changes);
     // Attendance configuration must use its dedicated authorized endpoint.
     if (Object.keys(changes).some(k => /^(timezone|ruleProfileId|ruleOverrides|holidayCalendarAssignments)(\.|$)/.test(k))) return res.status(400).json({success:false,message:'Use the attendance-configuration endpoint'});
@@ -415,6 +449,7 @@ async function update(req, res) {
 async function remove(req, res) {
   try {
     if (!(await assertEmployeeAllowed(req, req.params.id))) return res.status(403).json({ success: false, message: 'Employee is outside your assigned data scope', code: 'SCOPE_FORBIDDEN' });
+    await initialize(); // retain sequence high-water mark before deleting
     const employee = await Employee.findOneAndDelete({
       employeeId: req.params.id
     });
@@ -869,6 +904,7 @@ async function syncAllToDevice(req, res) {
 
 module.exports = {
   list,
+  nextId,
   getOne,
   create,
   update,
