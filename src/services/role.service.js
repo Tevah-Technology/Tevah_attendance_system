@@ -28,7 +28,7 @@ async function ensureDefaultRoles() {
     // recurring grant so an administrator’s explicit revocation survives restart.
     await Role.updateOne(
       { code: definition.code, system: true },
-      { $addToSet: { permissions: { $each: definition.permissions.filter(key => !INDEPENDENT_PERMISSIONS.includes(key)) } } }
+      { $addToSet: { permissions: { $each: definition.permissions.filter(key => !INDEPENDENT_PERMISSIONS.includes(key) && !['employees.import','employees.export'].includes(key)) } } }
     );
   }
 

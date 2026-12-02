@@ -14,11 +14,12 @@ function parseManualPunch(body, now = new Date()) {
 }
 function validateInsertion(rows, timestamp, punchType) {
   if (rows.some(p => p.punchType === 'UNKNOWN')) fail('Resolve UNKNOWN punches on this date before adding a punch',409);
-  if (rows.some(p => +new Date(p.timestamp) === +timestamp)) fail('A punch already exists at this time',409);
-  const ordered = [...rows].sort((a,b)=>+new Date(a.timestamp)-+new Date(b.timestamp));
-  const previous = ordered.filter(p=>new Date(p.timestamp)<timestamp).at(-1);
+  const {isMidnightOut,comparePunches}=require('./midnight-reset');
+  const ordered = rows.filter(p=>['IN','OUT'].includes(p.punchType)).sort(comparePunches);
+  if (ordered.some(p => +new Date(p.timestamp) === +timestamp && !(punchType==='IN'&&isMidnightOut(p)))) fail('A punch already exists at this time',409);
+  const previous = ordered.filter(p=>new Date(p.timestamp)<timestamp || (punchType==='IN'&&isMidnightOut(p)&&+new Date(p.timestamp)===+timestamp)).at(-1);
   const next = ordered.find(p=>new Date(p.timestamp)>timestamp);
-  if (punchType === 'OUT' && previous?.punchType !== 'IN') fail('Clock-out requires an earlier unmatched clock-in on this date',409);
+  if (punchType === 'OUT' && previous?.punchType !== 'IN') fail('Clock-out requires an earlier unmatched clock-in in the selected session',409);
   if (punchType === 'IN' && previous?.punchType === 'IN') fail('An existing clock-in is already open at this time',409);
   if (next?.punchType === punchType) fail('A later punch of this type already exists; use Correct punch instead',409);
   return {previous,next};

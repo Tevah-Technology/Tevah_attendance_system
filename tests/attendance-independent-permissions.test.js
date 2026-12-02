@@ -54,5 +54,7 @@ test('route wiring separates correction and deductions and guards daily data', (
   assert.match(routes, /router\.post\('\/attendance-adjustments\/:id\/revoke', p\('attendance\.deduct_hours'\), attendanceAdjustment\.revoke\)/);
   assert.match(routes, /p\('reports\.daily\.view'\),\s*dateQuery,\s*report\.daily/);
   assert.match(routes, /p\('attendance\.employee\.view'\), dateParam, attendance\.employeeDay/);
-  assert.match(source('src/services/role.service.js'), /definition\.permissions\.filter\(key => !INDEPENDENT_PERMISSIONS\.includes\(key\)\)/);
+  const roleService = source('src/services/role.service.js');
+  assert.match(roleService, /definition\.permissions\.filter\(key => !INDEPENDENT_PERMISSIONS\.includes\(key\)/);
+  assert.match(roleService, /!\['employees\.import',\s*'employees\.export'\]\.includes\(key\)/);
 });

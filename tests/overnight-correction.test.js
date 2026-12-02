@@ -1,0 +1,12 @@
+const test=require('node:test'); const assert=require('node:assert/strict');
+const {groupPunches,labelDate}=require('../src/utils/employee-time');
+const {validateInsertion}=require('../src/utils/manual-punch');
+const {buildIntervals,analyzePunchSequence}=require('../src/utils/punches');
+const employee={timezone:'Asia/Kolkata'};
+const p=(time,punchType,sessionId='night')=>({timestamp:new Date(time+'+05:30'),punchType,sessionId});
+const night=p('2026-12-01T23:00:00','IN'); const out=p('2026-12-02T02:30:00','OUT');
+test('scheduled shift overnight OUT appears on start date once',()=>{const morning=p('2026-12-02T09:00:00','IN','morning');const grouped=groupPunches([night,out,morning],employee,()=>({shift:{shiftType:'FIXED'}}));const first=grouped.get(labelDate('2026-12-01').toISOString());assert.equal(buildIntervals(first)[0].minutes,210);assert.deepEqual(grouped.get(labelDate('2026-12-02').toISOString()),[morning]);});
+test('manual next-day OUT links preceding session',()=>{assert.equal(validateInsertion([night],out.timestamp,'OUT').previous.sessionId,'night');});
+test('resolved duplicate remains visible but is not an anomaly or interval',()=>{const duplicate=p('2026-12-01T23:01:00','DUPLICATE');assert.equal(buildIntervals([night,duplicate,out])[0].minutes,210);assert.deepEqual(analyzePunchSequence([night,duplicate,out]),[]);assert.equal(validateInsertion([night,duplicate],out.timestamp,'OUT').previous,night);});
+test('unmatched or over-limit scheduled OUT not attributed to prior date',()=>{for(const other of [p('2026-12-02T02:30:00','OUT','other'),p('2026-12-02T12:30:00','OUT')])assert.equal(groupPunches([night,other],employee,()=>({shift:{}})).size,2);});
+test('unverified morning OUT is visible for correction but earns no overnight time',()=>{const morning=p('2026-12-02T09:00:00','OUT');const group=groupPunches([night,morning],employee,()=>({shift:{startTime:'09:00',endTime:'17:00'}}));const rows=group.get(labelDate('2026-12-01').toISOString());assert.equal(rows[1].overnightReview,true);assert.equal(buildIntervals(rows).length,0);assert.ok(analyzePunchSequence(rows).some(a=>a.type==='OVERNIGHT_CHECKOUT_REVIEW'));});

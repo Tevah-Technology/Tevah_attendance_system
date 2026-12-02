@@ -11,6 +11,8 @@ const MODULES = [
     key: 'employees', name: 'Personnel Directory', permissions: [
       ['employees.view', 'View Personnel'],
       ['employees.create', 'Create Personnel'],
+      ['employees.import', 'Bulk Import Personnel'],
+      ['employees.export', 'Export Personnel'],
       ['employees.edit', 'Edit Personnel'],
       ['employees.timezone.edit', 'Manage Employee Time Zone'],
       ['employees.delete', 'Delete Personnel'],

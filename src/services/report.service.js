@@ -88,11 +88,7 @@ function makeDaySummary(
   if (hoursOnly) attendanceRule = {...attendanceRule, paidLunchEnabled:false, postShiftOvertimeEnabled:false, halfDayEnabled:false, halfDayMinutes:0, fullDayMinutes:shift.requiredMinutes, twoHalfDaysEqualOneDay:false};
   const sorted = [...punches]
     .filter((punch) => punch && punch.timestamp)
-    .sort(
-      (a, b) =>
-        new Date(a.timestamp) -
-        new Date(b.timestamp)
-    );
+    .sort(require('../utils/midnight-reset').comparePunches);
 
   const intervals = buildIntervals(sorted);
   const sequenceAnomalies = analyzePunchSequence(sorted);

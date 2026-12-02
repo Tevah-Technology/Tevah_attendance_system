@@ -7,6 +7,7 @@ async function getSettings() {
 }
 
 async function sendEmail({ to, subject, text, html }) {
+  if(process.env.ATTENDANCE_TEST_ISOLATION==='true')return {skipped:true,reason:'Isolated test environment'};
   const settings = await getSettings();
   if (!settings.notifications?.emailEnabled) return { skipped: true, reason: 'Email notifications are disabled' };
   const apiKey = process.env.RESEND_API_KEY;
@@ -24,6 +25,7 @@ async function sendEmail({ to, subject, text, html }) {
 }
 
 async function sendWhatsApp({ to, text }) {
+  if(process.env.ATTENDANCE_TEST_ISOLATION==='true')return {skipped:true,reason:'Isolated test environment'};
   const settings = await getSettings();
   if (!settings.notifications?.whatsappEnabled) return { skipped: true, reason: 'WhatsApp notifications are disabled' };
   const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -42,6 +44,7 @@ async function sendWhatsApp({ to, text }) {
 }
 
 async function notifyEmployee(employeeId, event, subject, text) {
+  if(process.env.ATTENDANCE_TEST_ISOLATION==='true')return {skipped:true,reason:'Isolated test environment'};
   const settings = await getSettings();
   const employee = await Employee.findOne({ employeeId }).lean();
   if (!employee) return { skipped: true, reason: 'Employee not found' };

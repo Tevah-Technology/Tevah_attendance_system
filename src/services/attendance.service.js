@@ -1,5 +1,6 @@
 const { withAttendanceDisplay } = require('../utils/attendance-time-display');
 const crypto = require('crypto');
+const midnight = require('../utils/midnight-reset');
 const { config, createDevice } = require('../config/zkteco');
 const { Attendance, Employee, Shift, Rule, RejectedPunch, EmployeePunchLock } = require('../models');
 const { stateToPunchType, verificationLabel, attendanceStateLabel } = require('../utils/punches');
@@ -87,6 +88,10 @@ async function getShiftBoundaries(employee, timestamp, rule = null) {
 }
 
 async function getScheduledCheckoutAt(timestamp, employee = null) {
+  return midnight.nextCheckout(timestamp, await getRegularCheckoutAt(timestamp, employee));
+}
+
+async function getRegularCheckoutAt(timestamp, employee = null) {
   const rule = await getRule(employee,timestamp);
   const punchAt = new Date(timestamp);
   const t = await getShiftBoundaries(employee, punchAt, rule);
@@ -179,7 +184,10 @@ async function withPunchLock(employeeId, callback) {
 
 async function createPunch(args) {
   if (!args?.employee?.employeeId) throw new Error('Employee profile is required');
-  return withPunchLock(args.employee.employeeId, () => createPunchUnlocked(args));
+  return withPunchLock(args.employee.employeeId, async () => {
+    if (args.source === 'WEB') await closeMidnightUnlocked(args.employee, args.timestamp || new Date());
+    return createPunchUnlocked(args);
+  });
 }
 
 async function createPunchUnlocked({
@@ -210,7 +218,7 @@ async function createPunchUnlocked({
     return { blocked: true, reason: 'LUNCH_CLOCK_IN_BLOCKED', timestamp: new Date(timestamp) };
   }
   const resolvedUserId = String(userId ?? employee.deviceUserId ?? employeeId);
-  const previous = await getLatestEmployeePunch(employeeId);
+  const previous = allowDeviceSequence ? await latestForDevice(employeeId, new Date(timestamp)) : await getLatestEmployeePunch(employeeId);
   const active = isActivePunch(previous);
 
   // Web/manual actions enforce an open-session rule. Device imports do not:
@@ -286,6 +294,49 @@ async function createPunchUnlocked({
   }
 }
 
+
+// A synthetic midnight OUT is ordered before a new real IN at that instant.
+async function latestForDevice(employeeId, timestamp) {
+  if(!midnight.midnightDue(timestamp))return getLatestEmployeePunch(employeeId,timestamp);
+  const boundary = await Attendance.findOne({employeeId, timestamp, punchType:'OUT', source:'AUTO', 'rawData.source':'MIDNIGHT_RESET'}).lean();
+  return boundary || getLatestEmployeePunch(employeeId,timestamp);
+}
+
+// Called only while the employee punch lock is held. Re-read the latest state
+// so concurrent scheduler workers cannot close a session twice.
+async function closeMidnightUnlocked(employee, now) {
+  const latest=await getLatestEmployeePunch(employee.employeeId);
+  if(!isActivePunch(latest))return null;
+  const due=midnight.midnightDue(latest.timestamp);
+  if(!due || due>now)return null;
+  const regular=await getRegularCheckoutAt(latest.timestamp,employee);
+  const closeAt=regular&&regular<due?regular:due;
+  return createPunchUnlocked({employee,punchType:'OUT',timestamp:closeAt,source:'AUTO',
+    sessionId:latest.sessionId,isAutoCheckout:true,force:true,
+    rawData:{source:+closeAt===+due?'MIDNIGHT_RESET':'AUTO_CHECKOUT',reason:+closeAt===+due?'Daily IST midnight reset':'Earlier scheduled checkout recovered at midnight',closedFromAttendanceId:String(latest._id)}});
+}
+
+async function midnightCheckoutOpenSessions(now=new Date()) {
+  const from=midnight.effectiveDate(); if(!from)return {checkedOut:0};
+  const latest=await Attendance.aggregate([
+    {$match:{punchType:{$in:['IN','OUT']}}},
+    {$sort:{employeeId:1,timestamp:-1,_id:-1}},
+    {$group:{_id:'$employeeId',punch:{$first:'$$ROOT'}}},
+    {$match:{'punch.punchType':'IN','punch.timestamp':{$gte:new Date(from+'T00:00:00+05:30')}}}
+  ]);
+  let checkedOut=0;
+  for(const row of latest){
+    const due=midnight.midnightDue(row.punch.timestamp); if(!due||due>now)continue;
+    try {
+      const employee=await Employee.findOne({employeeId:row._id}).lean();
+      if(!employee)continue;
+      const result=await withPunchLock(row._id,()=>closeMidnightUnlocked(employee,now));
+      if(result?.inserted)checkedOut++;
+    }catch(e){if(e.statusCode!==409)console.error('[MIDNIGHT RESET]',row._id,e.message);}
+  }
+  return {checkedOut};
+}
+
 async function saveAttendanceLog(rawLog, options = {}) {
   const normalized = normalizeLog(rawLog);
   if (!normalized.userId || Number.isNaN(normalized.timestamp.getTime())) return { skipped: 1 };
@@ -294,8 +345,10 @@ async function saveAttendanceLog(rawLog, options = {}) {
   const employeeId = employee?.employeeId || normalized.userId;
 
   return withPunchLock(employeeId, async () => {
-    const duplicate = await Attendance.findOne({ deviceIp: config.ip, userId: normalized.userId, timestamp: normalized.timestamp }).lean();
+    const duplicate = await Attendance.findOne({ deviceIp: config.ip, userId: normalized.userId, $or: [{timestamp: normalized.timestamp},{originalTimestamp: normalized.timestamp}] }).lean();
     if (duplicate) return { duplicate: true, record: duplicate };
+
+    if(employee) await closeMidnightUnlocked(employee,normalized.timestamp);
 
     // Merge F28 and web/AUTO events into one chronological state machine.
     // Explicit F28 states win. If the terminal does not provide a reliable
@@ -332,9 +385,19 @@ async function saveAttendanceLog(rawLog, options = {}) {
           }
         }
       } else {
-        const previousAtTime = await getLatestEmployeePunch(employeeId, normalized.timestamp);
+        const previousAtTime = await latestForDevice(employeeId, normalized.timestamp);
         punchType = previousAtTime?.punchType === 'IN' ? 'OUT' : 'IN';
       }
+    }
+
+    if (midnight.midnightDue(normalized.timestamp)) {
+      const prior=await latestForDevice(employeeId,normalized.timestamp);
+      const resolved=midnight.classifyAfterReset({timestamp:normalized.timestamp,previous:prior,punchType,hasExplicitState:hasExplicitState||Boolean(options.punchType)});
+      if(resolved==='UNKNOWN'){punchType='UNKNOWN';inferenceReason=null;}
+      // If a prior-date physical OUT arrives after the synthetic midnight OUT
+      // was already recorded, retain it for review instead of silently adding
+      // another checkout to that session.
+      if(prior?.punchType==='IN' && punchType==='OUT' && await Attendance.exists({employeeId,sessionId:prior.sessionId,punchType:'OUT',source:'AUTO','rawData.source':'MIDNIGHT_RESET',timestamp:{$gt:normalized.timestamp}})){punchType='UNKNOWN';inferenceReason=null;}
     }
 
     if (!employee) {
@@ -380,17 +443,14 @@ async function webCheckIn(employeeId, metadata = {}) {
   // Catch up an overdue scheduled checkout for this employee before deciding
   // whether today's new IN is a duplicate. The periodic scheduler may not have
   // run yet, e.g. immediately after a server restart.
-  const lastPunch = await getLatestEmployeePunch(employee.employeeId);
-  if (isActivePunch(lastPunch)) {
-    const due = await getScheduledCheckoutAt(lastPunch.timestamp, employee);
-    if (due && due <= new Date()) {
-      await createPunch({
-        employee, punchType: 'OUT', timestamp: due, source: 'AUTO',
-        sessionId: lastPunch.sessionId, isAutoCheckout: true, force: true,
-        rawData: { source: 'AUTO_CHECKOUT', reason: 'Overdue scheduled checkout reconciled before web check-in', closedFromAttendanceId: String(lastPunch._id) }
-      });
+  await withPunchLock(employee.employeeId, async()=>{
+    await closeMidnightUnlocked(employee,new Date());
+    const lastPunch=await getLatestEmployeePunch(employee.employeeId);
+    if(isActivePunch(lastPunch)){
+      const due=await getScheduledCheckoutAt(lastPunch.timestamp,employee);
+      if(due && due<=new Date()) await createPunchUnlocked({employee,punchType:'OUT',timestamp:due,source:'AUTO',sessionId:lastPunch.sessionId,isAutoCheckout:true,force:true,rawData:{source:'AUTO_CHECKOUT',reason:'Overdue scheduled checkout reconciled before web check-in',closedFromAttendanceId:String(lastPunch._id)}});
     }
-  }
+  });
 
   if (await isBlockedLunchIn(employee, new Date())) {
     const error = new Error('Clock-in is not allowed during the configured lunch break');
@@ -449,6 +509,7 @@ async function getTodayStatus(employeeId) {
   for (const punch of punches) {
     if (punch.punchType === 'IN' && !openIn) openIn = punch;
     if (punch.punchType === 'OUT' && openIn) {
+      if(punch.overnightReview){openIn=null;continue;}
       const minutes = Math.max(0, Math.round((new Date(punch.timestamp) - new Date(openIn.timestamp)) / 60000));
       workingMinutes += minutes;
       intervals.push({
@@ -626,24 +687,15 @@ async function autoCheckoutOpenSessions(now = new Date()) {
       continue;
     }
 
-    const result = await createPunch({
-      employee,
-      punchType: 'OUT',
-      timestamp: effectiveAt,
-      source: 'AUTO',
-      rawData: {
-        source: 'AUTO_CHECKOUT',
-        reason: 'Required working duration reached',
-        closedFromAttendanceId: String(openPunch._id)
-      },
-      userId: employee.deviceUserId || employee.employeeId,
-      userSn: employee.deviceUid,
-      sessionId: openPunch.sessionId,
-      isAutoCheckout: true,
-      force: true
+    const result = await withPunchLock(employeeId,async()=>{
+      const fresh=await getLatestEmployeePunch(employeeId);
+      if(!fresh||String(fresh._id)!==String(openPunch._id))return null;
+      const boundary=midnight.midnightDue(fresh.timestamp);
+      if(boundary && +boundary===+effectiveAt)return closeMidnightUnlocked(employee,now);
+      return createPunchUnlocked({employee,punchType:'OUT',timestamp:effectiveAt,source:'AUTO',rawData:{source:'AUTO_CHECKOUT',reason:'Required working duration reached',closedFromAttendanceId:String(openPunch._id)},userId:employee.deviceUserId||employee.employeeId,userSn:employee.deviceUid,sessionId:openPunch.sessionId,isAutoCheckout:true,force:true});
     });
 
-    if (result.inserted) checkedOut++;
+    if (result?.inserted) checkedOut++;
   }
 
   return { checkedOut, skipped, candidates: candidates.length };
@@ -765,6 +817,7 @@ module.exports = {
   webCheckOut,
   getTodayStatus,
   autoCheckoutOpenSessions,
+  midnightCheckoutOpenSessions,
   autoLunchReturn,
   getShiftBoundaries,
   rescheduleOpenSessions,
