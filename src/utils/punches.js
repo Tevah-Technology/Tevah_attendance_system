@@ -1,4 +1,5 @@
 const { minutesBetween } = require('./time');
+const { comparePunches } = require('./midnight-reset');
 
 function stateToPunchType(state, existingCount = 0) {
   const n = Number(state);
@@ -36,7 +37,7 @@ function attendanceStateLabel(state) {
 function buildIntervals(punches) {
   const sorted = [...punches]
     .filter((p) => p && p.timestamp)
-    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+    .sort(comparePunches);
 
   const intervals = [];
   let openIn = null;
@@ -50,6 +51,7 @@ function buildIntervals(punches) {
     }
 
     if (type === 'OUT' && openIn) {
+      if(punch.overnightReview){openIn=null;continue;}
       intervals.push({
         in: openIn.timestamp,
         out: punch.timestamp,
@@ -87,8 +89,9 @@ function buildIntervals(punches) {
 function analyzePunchSequence(punches) {
   const unknowns = [...punches].filter(p => p && p.timestamp && p.punchType === 'UNKNOWN');
   const ordered = [...punches].filter(p => p && p.timestamp && ['IN','OUT'].includes(p.punchType))
-    .sort((a,b) => new Date(a.timestamp) - new Date(b.timestamp));
+    .sort(comparePunches);
   const anomalies = unknowns.map(p => ({ type: 'UNRESOLVED_DEVICE_PUNCH', timestamp: p.timestamp }));
+  for(const p of punches)if(p?.overnightReview)anomalies.push({type:'OVERNIGHT_CHECKOUT_REVIEW',timestamp:p.timestamp});
   for (const p of punches) if (p?.punchTypeHistory?.some(h => h.actorId === 'SYSTEM_INFERENCE')) anomalies.push({type:'INFERRED_DEVICE_IN_REVIEW', timestamp:p.timestamp});
   let open = null;
   for (const p of ordered) {

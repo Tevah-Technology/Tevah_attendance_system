@@ -33,7 +33,7 @@ const backup = require('../controllers/backup.controller');
 const me = require('../controllers/me.controller');
 const audit = require('../controllers/audit.controller');
 const role = require('../controllers/role.controller');
-const { authenticate, requirePermission, requireAnyPermission } = require('../middleware/auth');
+const { authenticate, requirePermission, requireAnyPermission, requireAllPermissions } = require('../middleware/auth');
 const { setBroadcaster } = require('../services/attendance.service');
 
 const { requireAttendanceDate, isToday } = require('../utils/attendance-access');
@@ -167,6 +167,10 @@ router.post('/device/sync/users', p('device.sync'), device.syncUsers);
 // EMPLOYEES
 // ============================================================
 router.get('/employees', p('employees.view'), employee.list);
+const staffImport = require('../controllers/staff-import.controller');
+router.get('/employees/export', requireAllPermissions('employees.view', 'employees.export'), employee.list);
+router.post('/employees/import/preview', requireAllPermissions('employees.view', 'employees.create', 'employees.import'), staffImport.preview);
+router.post('/employees/import/commit', requireAllPermissions('employees.view', 'employees.create', 'employees.import'), staffImport.commit);
 router.get('/employees/next-id', p('employees.create'), employee.nextId);
 router.post('/employees', p('employees.create'), employee.create);
 router.post('/employees/sync-to-device', p('employees.sync'), employee.syncAllToDevice);

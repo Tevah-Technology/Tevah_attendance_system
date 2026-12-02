@@ -13,3 +13,12 @@ backups/
 *.bson
 .env
 *.backup
+
+# Private environment files
+.env.*
+!.env.example
+
+# Local backup files
+*.bak
+*.backup
+*.archive.gz

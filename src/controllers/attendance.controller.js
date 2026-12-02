@@ -647,15 +647,58 @@ async function compensateLate(req, res) {
 // UPDATE ATTENDANCE
 // ============================================================
 
+async function resolveUnknown(req,res,existing) {
+ try {
+  if(req.access?.roleCode==='EMPLOYEE')return res.status(403).json({success:false,message:'Management correction required'});
+  const resolution=String(req.body.resolution||'');
+  const reason=String(req.body.correctionReason||'').trim();
+  if(!['IN','OUT','DUPLICATE','EXCLUDED'].includes(resolution)||reason.length<8||reason.length>1000)return res.status(400).json({success:false,message:'Resolution and reason (8–1000 characters) required'});
+  if(existing.punchType!=='UNKNOWN')return res.status(409).json({success:false,message:'Only unresolved UNKNOWN punches can be resolved'});
+  if(!allowDates(req,res,[existing.timestamp]))return;
+  const actorId=String(req.user?._id||req.user?.id||'');
+  if(!actorId)return res.status(403).json({success:false,message:'Authenticated actor required'});
+  const result=await attendanceService.withPunchLock(existing.employeeId,async()=>{
+   const timestamp=new Date(existing.timestamp);
+   const rows=await Attendance.find({employeeId:existing.employeeId,_id:{$ne:existing._id},timestamp:{$gte:new Date(+timestamp-86400000),$lte:new Date(+timestamp+86400000)}}).sort({timestamp:1}).lean();
+   let sessionId=existing.sessionId;
+   if(resolution==='DUPLICATE'){
+    const match=rows.find(p=>['IN','OUT'].includes(p.punchType)&&p.sessionId&&p.sessionId===sessionId&&Math.abs(+new Date(p.timestamp)-+timestamp)<=5*60000);
+    if(!match)throw Object.assign(new Error('No matching typed punch within five minutes in this session'),{statusCode:409});
+   }else if(resolution!=='EXCLUDED'){
+    const {previous,next}=require('../utils/manual-punch').validateInsertion(rows,timestamp,resolution);
+    const pair=resolution==='OUT'?previous:next;
+    if(pair?.punchType===(resolution==='OUT'?'IN':'OUT')){
+     if(!allowDates(req,res,[pair.timestamp]))return null;
+     require('../utils/midnight-reset').validateResetPair(resolution==='OUT'?pair.timestamp:timestamp,resolution==='OUT'?timestamp:pair.timestamp);
+     if(Math.abs(+timestamp-+new Date(pair.timestamp))>12*3600000)throw Object.assign(new Error('Session exceeds 12 hours; review separately'),{statusCode:409});
+     sessionId=pair.sessionId||require('crypto').randomUUID();
+    }else sessionId=require('crypto').randomUUID();
+   }
+   const at=new Date();
+   const autoCheckoutAt=resolution==='IN'?await attendanceService.getScheduledCheckoutAt(timestamp,await require('../models').Employee.findOne({employeeId:existing.employeeId}).lean()):null;
+   const updated=await Attendance.findOneAndUpdate({_id:existing._id,punchType:'UNKNOWN',timestamp:existing.timestamp},{$set:{punchType:resolution,sessionId,autoCheckoutAt,correctionReason:reason,correctedAt:at},$push:{punchTypeHistory:{oldType:'UNKNOWN',newType:resolution,reason,actorId,at}}},{new:true,runValidators:true}).lean();
+   if(!updated)throw Object.assign(new Error('Punch changed; refresh and retry'),{statusCode:409});
+   try{await require('../models').AuditLog.create({actorId,actorEmail:String(req.user?.email||''),action:'ATTENDANCE_UNKNOWN_RESOLVED',method:req.method,path:req.originalUrl,targetId:String(existing._id),metadata:{employeeId:existing.employeeId,resolution,reason,previousSessionId:existing.sessionId,sessionId}});}catch(e){console.error('Audit log failed; embedded resolution retained',e.message);}
+   return updated;
+  });
+  if(!result)return;
+  require('../services/realtime.service').publish('attendance',existing.employeeId);
+  return res.json({success:true,message:'UNKNOWN resolved; review approved compensation',data:result});
+ }catch(e){return res.status(e.statusCode||400).json({success:false,message:e.message});}
+}
+
 async function update(req,res) {
  try {
   const existing=await Attendance.findById(req.params.id);
   if(!existing)return res.status(404).json({success:false,message:'Attendance record not found'});
   if(!(await assertEmployeeAllowed(req,existing.employeeId)))return res.status(403).json({success:false,message:'Attendance outside your data scope'});
+  if(req.body.resolution !== undefined) return resolveUnknown(req,res,existing);
+  if(req.access?.roleCode==='EMPLOYEE')return res.status(403).json({success:false,message:'Management correction required'});
   const timestamp=new Date(req.body.timestamp);
   const reason=String(req.body.correctionReason||'').trim();
   if(!req.body.timestamp || Number.isNaN(timestamp.getTime()) || reason.length<8)return res.status(400).json({success:false,message:'Valid timestamp and correction reason (8+ characters) required'});
   if(!allowDates(req,res,[existing.timestamp,timestamp]))return;
+  if(timestamp>new Date() || reason.length>1000 || !['IN','OUT'].includes(existing.punchType))return res.status(400).json({success:false,message:'Use a past timestamp and a typed punch; resolve UNKNOWN separately'});
   if(timestamp.getTime()===existing.timestamp.getTime())return res.status(400).json({success:false,message:'New timestamp is unchanged'});
   // No arbitrary employee reassignment or punch-type changes through corrections.
   const before=existing.timestamp;
@@ -663,14 +706,26 @@ async function update(req,res) {
   const entry={oldTimestamp:before,newTimestamp:timestamp,reason,actorId,at:new Date()};
   const {createNotice}=require('../services/attendance-adjustment-notify');
   const {AuditLog}=require('../models');
-  const updated=await Attendance.findOneAndUpdate({_id:existing._id,timestamp:before},{
+  const updated=await attendanceService.withPunchLock(existing.employeeId,async()=>{
+   const rows=await Attendance.find({employeeId:existing.employeeId,_id:{$ne:existing._id},timestamp:{$gte:new Date(Math.min(+before,+timestamp)-86400000),$lte:new Date(Math.max(+before,+timestamp)+86400000)}}).sort({timestamp:1}).lean();
+   const typed=rows.filter(p=>['IN','OUT'].includes(p.punchType));
+   const {previous,next}=require('../utils/manual-punch').validateInsertion(typed,timestamp,existing.punchType);
+   const pair=existing.punchType==='OUT'?previous:next;
+   if(pair?.punchType===(existing.punchType==='OUT'?'IN':'OUT') && !allowDates(req,res,[pair.timestamp]))return null;
+   if(pair?.punchType===(existing.punchType==='OUT'?'IN':'OUT')) require('../utils/midnight-reset').validateResetPair(existing.punchType==='OUT'?pair.timestamp:timestamp,existing.punchType==='OUT'?timestamp:pair.timestamp);
+   if(pair?.punchType===(existing.punchType==='OUT'?'IN':'OUT') && existing.sessionId && pair.sessionId && existing.sessionId!==pair.sessionId)throw Object.assign(new Error('Correction would change the linked session'),{statusCode:409});
+   if(pair && Math.abs(+timestamp-+new Date(pair.timestamp))>12*3600000 && require('../utils/attendance-access').localDay(pair.timestamp)!==require('../utils/attendance-access').localDay(timestamp))throw Object.assign(new Error('Overnight session exceeds 12 hours; review separately'),{statusCode:409});
+   return Attendance.findOneAndUpdate({_id:existing._id,timestamp:before,punchType:existing.punchType},{
    $set:{timestamp,correctionReason:reason,correctedAt:entry.at,
      originalTimestamp:existing.originalTimestamp||before,originalSource:existing.originalSource||existing.source},
    $push:{correctionHistory:entry}
   },{new:true,runValidators:true}).lean();
+  });
+  if(res.headersSent)return;
   if(!updated)return res.status(409).json({success:false,message:'Attendance changed during correction; refresh and retry'});
-  await AuditLog.create({actorId,actorEmail:String(req.user?.email||''),action:'ATTENDANCE_TIME_CORRECTED',method:req.method,path:req.originalUrl,targetId:String(existing._id),metadata:{employeeId:existing.employeeId,...entry}});
-  await createNotice(existing.employeeId,'TIME_CORRECTION','Attendance time corrected',`Attendance was corrected from ${before.toISOString()} to ${timestamp.toISOString()}. Reason: ${reason}`,{attendanceId:String(existing._id),oldTimestamp:before,newTimestamp:timestamp});
+  try{await AuditLog.create({actorId,actorEmail:String(req.user?.email||''),action:'ATTENDANCE_TIME_CORRECTED',method:req.method,path:req.originalUrl,targetId:String(existing._id),metadata:{employeeId:existing.employeeId,...entry}});}catch(e){console.error('Audit log failed; embedded correction retained',e.message);}
+  try{await createNotice(existing.employeeId,'TIME_CORRECTION','Attendance time corrected',`Attendance was corrected from ${before.toISOString()} to ${timestamp.toISOString()}. Reason: ${reason}`,{attendanceId:String(existing._id),oldTimestamp:before,newTimestamp:timestamp});}catch(e){console.error('Correction notice failed',e.message);}
+  require('../services/realtime.service').publish('attendance',existing.employeeId);
   return res.json({success:true,message:'Attendance corrected',data:updated});
  }catch(error){console.error('Attendance correction failed',error);return res.status(400).json({success:false,message:error.message});}
 }

@@ -37,12 +37,12 @@ test('optional holidays do not automatically apply to all employees', () => {
 test('selected employee excludes assigned holiday and weekend from requested leave range', () => withHolidayQuery([holiday], async () => {
   const start=local('2026-11-20'),end=local('2026-11-23');
   const policy={includeWeekendsInLeaveDays:false,includeHolidaysInLeaveDays:false};
-  const included = await calculateChargeableDays(start,end,policy,{employee:{employeeId:'EMP007'}});
+  const included = await calculateChargeableDays(start,end,policy,{employee:{employeeId:'EMP007'},resolveShift:()=>({shift:{workingDays:[1,2,3,4,5],requiredMinutes:480}})});
   assert.equal(included.days,1);
   assert.equal(included.excludedWeekends,2);
   assert.equal(included.excludedHolidays,1);
   assert.deepEqual(included.chargeableDates.map(calendarKey),['2026-11-23']);
-  const other = await calculateChargeableDays(start,end,policy,{employee:{employeeId:'EMP008'}});
+  const other = await calculateChargeableDays(start,end,policy,{employee:{employeeId:'EMP008'},resolveShift:()=>({shift:{workingDays:[1,2,3,4,5],requiredMinutes:480}})});
   assert.equal(other.days,2);
 }));
 test('half-day leave on an assigned holiday is rejected, not silently deducted', () => withHolidayQuery([holiday], async () => {

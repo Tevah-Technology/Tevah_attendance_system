@@ -26,16 +26,24 @@ function localInstant(key, hhmm, zone) {
 }
 function employeeLabel(value, employee) { return employee?.timezone ? labelDate(localKey(value,employee.timezone)) : startOfDay(value); }
 function atLabel(date, time, employee, dayOffset=0) { if(employee?.timezone) return localInstant(addDay(labelKey(date),dayOffset),time,employee.timezone); const d=startOfDay(date); d.setDate(d.getDate()+dayOffset);const [h,m]=time.split(':').map(Number);d.setHours(h,m,0,0);return d; }
-// Pair consecutive IN/OUT events before bucketing. Only hours-only shifts opt
-// into start-date attribution. Duplicate INs stay with the original session.
+// Attribute linked overnight OUT to the IN date for scheduled shifts too.
+// Unlinked or excessive scheduled overnight sessions remain reviewable.
 function groupPunches(punches, employee, resolveShift) {
+ const {isMidnightOut,comparePunches}=require('./midnight-reset');
  const map=new Map(); let open=null;
- for(const p of [...punches].filter(p=>p?.timestamp).sort((a,b)=>new Date(a.timestamp)-new Date(b.timestamp))) {
+ for(const p of [...punches].filter(p=>p?.timestamp).sort(comparePunches)) {
    const own=employeeLabel(p.timestamp,employee); let day=own;
-   if(p.punchType==='IN' && !open) open={day:own, carry:resolveShift(own)?.shift?.shiftType==='WORKING_HOURS_ONLY'};
+   if(p.punchType==='IN' && !open) open={day:own, punch:p, shift:resolveShift(own)?.shift, carry:resolveShift(own)?.shift?.shiftType==='WORKING_HOURS_ONLY'};
    if(open?.carry && ['IN','OUT'].includes(p.punchType)) day=open.day;
+   else if(open && isMidnightOut(p) && ((open.punch.sessionId && open.punch.sessionId===p.sessionId) || (p.rawData.closedFromAttendanceId && String(open.punch._id||open.punch.id)===p.rawData.closedFromAttendanceId))) day=open.day;
+   else if(open && p.punchType==='OUT' && open.punch.sessionId && p.sessionId===open.punch.sessionId && +new Date(p.timestamp)-+new Date(open.punch.timestamp)<=12*3600000) day=open.day;
+   let event=p;
+   // Early-morning checkout is valid; a morning checkout of an overnight
+   // regular-shift session needs review unless an operator verified it.
+   const cutoff=process.env.OVERNIGHT_REVIEW_AFTER || '06:00';
+   if(open && p.punchType==='OUT' && +own!==+open.day && +day===+open.day && !open.carry && !(open.shift?.startTime && open.shift?.endTime && open.shift.endTime<=open.shift.startTime) && !p.manualEntry?.reason && !p.correctionHistory?.length && !p.punchTypeHistory?.some(h=>h.actorId && h.actorId!=='SYSTEM_INFERENCE') && new Date(p.timestamp)>=atLabel(own,/^([01]\d|2[0-3]):[0-5]\d$/.test(cutoff)?cutoff:'06:00',employee)) event={...p,overnightReview:true};
    if(p.punchType==='OUT') open=null;
-   const k=day.toISOString(); if(!map.has(k))map.set(k,[]); map.get(k).push(p);
+   const k=day.toISOString(); if(!map.has(k))map.set(k,[]); map.get(k).push(event);
  }
  return map;
 }

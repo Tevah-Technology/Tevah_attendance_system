@@ -16,19 +16,27 @@ async function create(req,res) {
     if (role === 'EMPLOYEE') return res.status(403).json({success:false,message:'Employee accounts cannot add manual management punches'});
     if (!admin && !['OWN_DEPARTMENT','SELECTED_DEPARTMENTS','ASSIGNED_EMPLOYEES','SELECTED_EMPLOYEES'].includes(scope)) return res.status(403).json({success:false,message:'Manual attendance requires an assigned employee or department scope'});
     if (!(await assertEmployeeAllowed(req,employeeId))) return res.status(403).json({success:false,message:'Employee outside your data scope'});
-    if (!allowDates(req,res,[date])) return;
+    const attendanceDate = String(req.body.attendanceDate || date);
+    const anchor = new Date(`${attendanceDate}T00:00:00+05:30`);
+    const actualDay = new Date(`${date}T00:00:00+05:30`);
+    const overnight = attendanceDate !== date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(attendanceDate) || !Number.isFinite(+anchor) || new Date(+anchor+19800000).toISOString().slice(0,10)!==attendanceDate || (overnight && (punchType!=='OUT' || +actualDay-+anchor!==86400000))) return res.status(400).json({success:false,message:'Select the same date or the next date for an overnight clock-out'});
+    if (!allowDates(req,res,[attendanceDate,date])) return;
     const employee = await Employee.findOne({employeeId,active:true}).lean();
     if (!employee) return res.status(404).json({success:false,message:'Active employee not found'});
     if (employee.timezone && employee.timezone !== 'Asia/Kolkata' && employee.timezone !== 'Asia/Calcutta') return res.status(400).json({success:false,message:'Manual entry currently supports IST employees only'});
     const actorId = String(req.user?._id || req.user?.id || '');
     if (!actorId) return res.status(403).json({success:false,message:'Authenticated actor required'});
     const record = await service.withPunchLock(employeeId,async()=>{
-      const start = new Date(`${date}T00:00:00+05:30`); const end = new Date(+start+86400000);
+      const start = anchor; const end = new Date(+actualDay+86400000);
       const rows = await Attendance.find({employeeId,timestamp:{$gte:start,$lt:end}}).sort({timestamp:1}).lean();
       const {previous,next} = validateInsertion(rows,timestamp,punchType);
+      const pair=punchType==='OUT'?previous:next;
+      if(pair?.punchType===(punchType==='OUT'?'IN':'OUT'))require('../utils/midnight-reset').validateResetPair(punchType==='OUT'?pair.timestamp:timestamp,punchType==='OUT'?timestamp:pair.timestamp);
+      if (overnight && (!previous?.sessionId || new Date(previous.timestamp)>=actualDay || +timestamp-+new Date(previous.timestamp)>12*3600000)) throw Object.assign(new Error('Overnight clock-out must close a linked previous-day session within 12 hours'),{statusCode:409});
       const boundaries = await service.getShiftBoundaries(employee,timestamp);
       // Overnight shifts require a separate session-aware workflow.
-      if (boundaries.shift?.shiftType === 'WORKING_HOURS_ONLY' || (boundaries.shiftStart && boundaries.shiftEnd && boundaries.shiftEnd >= end)) throw Object.assign(new Error('Overnight and working-hours-only shifts require session-aware correction; this feature supports same-day scheduled shifts'),{statusCode:409});
+      if (!overnight && punchType==='IN' && (boundaries.shift?.shiftType === 'WORKING_HOURS_ONLY' || (boundaries.shiftStart && boundaries.shiftEnd && boundaries.shiftEnd >= end))) throw Object.assign(new Error('Overnight and working-hours-only shifts require session-aware correction; this feature supports same-day scheduled shifts'),{statusCode:409});
       if (punchType==='IN' && await service.isBlockedLunchIn(employee,timestamp)) throw Object.assign(new Error('Clock-in is blocked during the configured lunch break'),{statusCode:409});
       const today = new Date(Date.now()+19800000).toISOString().slice(0,10);
       const autoCheckoutAt = punchType==='IN' && date===today && !next ? await service.getScheduledCheckoutAt(timestamp,employee) : null;

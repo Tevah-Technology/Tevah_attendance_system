@@ -52,6 +52,10 @@ function validateEnvironment() {
     );
   }
 
+  if(process.env.ATTENDANCE_TEST_ISOLATION==='true') {
+    if(new URL(mongoUri).pathname!=='/zktecho_attendance_test' || host!=='127.0.0.1' || process.env.ENABLE_SCHEDULERS!=='false' || process.env.ZK_DEVICE_IP!=='127.0.0.1' || process.env.ZK_REALTIME!=='false') throw new Error('Isolated test configuration required');
+  }
+  require('./src/utils/midnight-reset').effectiveDate();
   process.env.MONGODB_URI = mongoUri;
 
   // Safe diagnostics only.
@@ -604,6 +608,10 @@ async function bootstrap() {
       }
     );
 
+    // Independent of F28 polling and normal schedulers. Persistent server only.
+    if (process.env.MIDNIGHT_RESET_FROM) {
+      require('./src/services/midnight-scheduler.service').startMidnightScheduler();
+    }
     if (process.env.ENABLE_SCHEDULERS !== 'false') {
       startSchedulers();
       console.log('[SCHEDULER] Enabled');

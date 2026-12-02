@@ -7,7 +7,7 @@ const attendanceSchema = new mongoose.Schema({
   employeeId: { type: String, required: true, index: true },
   employeeName: String,
   timestamp: { type: Date, required: true, index: true },
-  punchType: { type: String, enum: ['IN', 'OUT', 'UNKNOWN'], default: 'UNKNOWN' },
+  punchType: { type: String, enum: ['IN', 'OUT', 'UNKNOWN', 'DUPLICATE', 'EXCLUDED'], default: 'UNKNOWN' },
   state: Number,
   attendanceState: { type: Number, default: null },
   verificationMode: { type: Number, default: null },
