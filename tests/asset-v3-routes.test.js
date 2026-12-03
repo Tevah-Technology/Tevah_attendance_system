@@ -61,7 +61,7 @@ test('list hides archived by default, returns employee name and limits cover pho
   let projection,filter;
   Asset.find=q=>{filter=q;return {select:p=>{projection=p;return {sort:()=>({skip:()=>({limit:()=>({lean:async()=>[item.toObject()]})})})};}};};
   Asset.countDocuments=async()=>1;
-  const result=await invoke('get','/',{permissions:['assets.view']});assert.equal(result.status,200);assert.deepEqual(filter,{status:{$ne:'RETIRED'}});assert.deepEqual(projection,{images:{$slice:1}});assert.equal(result.data.rows[0].employeeName,'Example staff');assert.equal(result.data.rows[0].purchasePricePaise,undefined);
+  const result=await invoke('get','/',{permissions:['assets.view']});assert.equal(result.status,200);assert.deepEqual(filter,{status:{$ne:'RETIRED'}});assert.deepEqual(projection,{images:{$slice:1},history:0,localFields:0,customValues:0,notes:0});assert.equal(result.data.rows[0].employeeName,'Example staff');assert.equal(result.data.rows[0].purchasePricePaise,undefined);
   await invoke('get','/',{permissions:['assets.view'],query:{status:'RETIRED'}});assert.deepEqual(filter,{status:'RETIRED'});
 });
 test('employee self-service query is limited to own assigned assets',async()=>{
@@ -85,4 +85,33 @@ test('employee photo requires personnel view permission',async()=>{
  Employee.find=()=>({select:()=>({lean:async()=>[{employeeId:'EMP002',name:'Example staff',profilePhoto:png}]})});
  const hidden=await invoke('get','/:id',{permissions:['assets.view']});assert.equal(hidden.data.employeePhoto,undefined);
  const shown=await invoke('get','/:id',{permissions:['assets.view','employees.view']});assert.equal(shown.data.employeePhoto,png);
+});
+
+const createPerm=['assets.view','assets.create'];
+function mockDuplicateStore(){
+ let seq=1;
+ Counter.findOneAndUpdate=async()=>({seq:++seq});
+ Asset.exists=q=>({session:async()=>[item.toObject(),...persisted].find(a=>String(a._id)!==String(q._id.$ne)&&q.serialNumber.test(a.serialNumber||''))||null});
+ Asset.db.transaction=async fn=>{const old=persisted.length;try{return await fn({});}catch(e){persisted.splice(old);throw e;}};
+}
+test('duplicate copies specifications but creates independent custody and IDs',async()=>{
+ mockDuplicateStore(); item.serialNumber='ORIGINAL';item.brand='BenQ';item.model='GW';item.employeeId='EMP002';item.status='ASSIGNED';item.history.push({action:'assign'});
+ const result=await invoke('post','/:id/duplicate',{permissions:[...createPerm,'assets.assign'],body:{copyImages:true,units:[{serialNumber:'NEW1',employeeId:'EMP002',condition:'NEW'},{serialNumber:'NEW2',condition:'GOOD'}]}});
+ assert.equal(result.status,200);assert.equal(result.data.count,2);assert.equal(persisted.length,2);assert.notEqual(persisted[0].assetId,persisted[1].assetId);assert.equal(persisted[0].status,'ASSIGNED');assert.equal(persisted[1].status,'AVAILABLE');assert.equal(persisted[1].employeeId,null);assert.equal(persisted[0].history[0].details.duplicatedFrom,item.assetId);assert.equal(persisted[1].history.length,1);assert.deepEqual(persisted[0].images,[png]);assert.equal(item.serialNumber,'ORIGINAL');
+});
+test('duplicate denies missing permission, scoped access, serial reuse, and unauthorized assignment',async()=>{
+ mockDuplicateStore();item.serialNumber='ORIGINAL';
+ const body={units:[{serialNumber:'NEW'}]};
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:['assets.view'],body})).status,403);
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:createPerm,scope:'OWN_RECORDS',body})).status,403);
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:createPerm,body:{units:[{serialNumber:'original'}]}})).status,409);
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:createPerm,body:{units:[{serialNumber:'new'},{serialNumber:'NEW'}]}})).status,409);
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:createPerm,body:{units:[{serialNumber:'new',employeeId:'EMP002'}]}})).status,403);
+ assert.equal((await invoke('post','/:id/duplicate',{permissions:createPerm,body:{copyPurchase:true,units:[{serialNumber:'new'}]}})).status,403);
+ assert.equal(persisted.length,0);
+});
+test('bulk failure rolls back previously created units in mocked transaction',async()=>{
+ mockDuplicateStore();item.serialNumber='ORIGINAL';
+ const result=await invoke('post','/:id/duplicate',{permissions:createPerm,body:{units:[{serialNumber:'new'},{serialNumber:'original'}]}});
+ assert.equal(result.status,409);assert.equal(persisted.length,0);
 });
