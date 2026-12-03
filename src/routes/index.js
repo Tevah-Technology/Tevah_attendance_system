@@ -50,6 +50,8 @@ router.post('/auth/logout', auth.logout);
 // Public self-registration: no Bearer token required.
 router.post('/auth/register', auth.register);
 router.use(authenticate);
+router.use('/assets', require('../modules/assets/routes').router);
+router.use('/me/assets', require('../modules/assets/routes').self);
 router.get('/realtime/wait', (req, res, next) => require('../services/realtime.service').wait(req, res).catch(next));
 router.get('/auth/me', auth.me);
 router.put('/auth/change-password', auth.changePassword);

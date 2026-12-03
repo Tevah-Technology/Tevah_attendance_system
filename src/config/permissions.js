@@ -1,4 +1,11 @@
 const MODULES = [
+  { key: 'assets', name: 'Asset Management', permissions: [
+    ['assets.view','View Company Assets'], ['assets.create','Register Assets'],
+    ['assets.edit','Edit Assets'], ['assets.settings','Manage Asset Categories and Fields'],
+    ['assets.assign','Assign, Transfer and Return Assets'], ['assets.status','Change Asset Status'],
+    ['assets.maintenance','Manage Asset Maintenance'], ['assets.finance.view','View Asset Financial Details and Full History'],
+    ['assets.finance.edit','Edit Asset Financial Details'], ['self.assets.view','View Own Equipment']
+  ] },
   {
     key: 'dashboard', name: 'Operations Matrix', permissions: [
       ['dashboard.view', 'View Operations Matrix'],
@@ -255,7 +262,7 @@ const ALL_PERMISSIONS = PERMISSION_CATALOG.map(p => p.key);
 
 const rolePermissions = {
   SUPER_ADMIN: ALL_PERMISSIONS,
-  ADMIN: ALL_PERMISSIONS.filter(p => !['backup.restore', 'settings.backup.restore'].includes(p)),
+  ADMIN: ALL_PERMISSIONS.filter(p => !['backup.restore', 'settings.backup.restore'].includes(p) && !p.startsWith('assets.') && p !== 'self.assets.view'),
   MANAGER: [
     'dashboard.view', 'dashboard.deviceHealth.view',
     'employees.view', 'employees.viewDeviceState',

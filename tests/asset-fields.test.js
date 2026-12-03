@@ -1,0 +1,7 @@
+const test=require('node:test');const assert=require('node:assert/strict');const {definition,mergeValues,money,date}=require('../src/modules/assets/fields');
+test('reusable field values are independent',()=>{const f=definition({name:'HDMI ports',type:'number'});assert.equal(mergeValues([f],{},{[f.key]:2},true)[f.key],2);assert.equal(mergeValues([f],{},{},true)[f.key],undefined);});
+test('dropdown options validate and reusable options extend',()=>{const f=definition({name:'Cable type',type:'select',options:['HDMI']});assert.throws(()=>mergeValues([f],{},{[f.key]:'USB-C'}));f.options.push('USB-C');assert.equal(mergeValues([f],{},{[f.key]:'USB-C'})[f.key],'USB-C');});
+test('archive preserves historic values',()=>{const f=definition({name:'Ports',type:'number'});f.active=false;assert.deepEqual(mergeValues([f],{[f.key]:2},{}),{[f.key]:2});assert.throws(()=>mergeValues([f],{},{[f.key]:3}));});
+test('mandatory fields enforced on new records, not retroactively',()=>{const f=definition({name:'Ports',type:'number',required:true});assert.throws(()=>mergeValues([f],{},{},true));assert.deepEqual(mergeValues([f],{},{},false),{});assert.equal(mergeValues([f],{},{[f.key]:0},true)[f.key],0);});
+test('defaults and boolean false',()=>{const f=definition({name:'Adjustable',type:'boolean',required:true,defaultValue:false});assert.equal(mergeValues([f],{},{},true)[f.key],false);});
+test('money and calendar validation',()=>{assert.equal(money(12.34),1234);assert.throws(()=>money(-1));assert.throws(()=>date('2026-02-30'));assert.equal(date('2026-12-02'),'2026-12-02');});
