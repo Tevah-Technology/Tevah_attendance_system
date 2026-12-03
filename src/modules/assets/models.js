@@ -1,0 +1,10 @@
+const mongoose=require('mongoose');
+const {Schema}=mongoose;
+const cfg={timestamps:true,optimisticConcurrency:true};
+const field=new Schema({key:{type:String,required:true},name:String,type:String,required:Boolean,options:[String],active:Boolean,description:String,defaultValue:Schema.Types.Mixed,global:Boolean,categoryIds:[String]},{_id:false});
+const category=new Schema({image:{type:String,default:''},name:{type:String,required:true},normalized:{type:String,unique:true,required:true},prefix:{type:String,required:true,unique:true},active:{type:Boolean,default:true}},cfg);
+const custom=new Schema({definition:{type:field,required:true}},cfg);
+const template=new Schema({name:String,categoryId:{type:String,index:true},brand:String,model:String,customValues:Schema.Types.Mixed,active:{type:Boolean,default:true}},cfg);
+const asset=new Schema({assetId:{type:String,unique:true,required:true,immutable:true},categoryId:{type:String,required:true,index:true,immutable:true},templateId:String,name:String,brand:String,model:String,serialNumber:String,images:{type:[String],default:[]},purchasePricePaise:Number,purchaseDate:String,warrantyExpiry:String,vendor:String,invoiceNumber:String,location:String,condition:{type:String,enum:['NEW','GOOD','FAIR','DAMAGED','NOT_WORKING']},status:{type:String,enum:['AVAILABLE','ASSIGNED','MAINTENANCE','MISSING','RETIRED'],index:true},employeeId:{type:String,default:null,index:true},assignedAt:Date,archivedAt:Date,notes:String,customValues:Schema.Types.Mixed,localFields:[field],lastServiceDate:String,nextServiceDate:String,history:[{_id:false,action:String,at:Date,actor:String,details:Schema.Types.Mixed}]},cfg);
+const counter=new Schema({_id:String,seq:Number},{versionKey:false});
+module.exports={Category:mongoose.model('OfficeAssetCategory',category,'assetcategories'),CustomField:mongoose.model('OfficeAssetField',custom,'assetfields'),Template:mongoose.model('OfficeAssetTemplate',template,'assettemplates'),Asset:mongoose.model('OfficeAsset',asset,'assets'),Counter:mongoose.model('OfficeAssetCounter',counter,'assetcounters')};

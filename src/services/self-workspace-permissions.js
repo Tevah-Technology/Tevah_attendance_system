@@ -3,6 +3,7 @@
 // The /me endpoints always resolve employeeId from req.user, never from a
 // caller-supplied query parameter. This does not authorize management access.
 const SELF_WORKSPACE_PERMISSIONS = Object.freeze([
+  'self.assets.view',
   'self.profile.view',
   'self.profile.edit',
   'self.attendance.view',
