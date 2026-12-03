@@ -2,7 +2,7 @@ const MODULES = [
   { key: 'assets', name: 'Asset Management', permissions: [
     ['assets.view','View Company Assets'], ['assets.create','Register Assets'],
     ['assets.edit','Edit Assets'], ['assets.settings','Manage Asset Categories and Fields'],
-    ['assets.assign','Assign, Transfer and Return Assets'], ['assets.status','Change Asset Status'],
+    ['assets.assign','Assign, Transfer and Return Assets'], ['assets.status','Change Asset Status'], ['assets.delete','Permanently Delete Unused Assets'],
     ['assets.maintenance','Manage Asset Maintenance'], ['assets.finance.view','View Asset Financial Details and Full History'],
     ['assets.finance.edit','Edit Asset Financial Details'], ['self.assets.view','View Own Equipment']
   ] },
