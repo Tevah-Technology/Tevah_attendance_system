@@ -235,6 +235,11 @@ async function createPunchUnlocked({
     }
   }
 
+  if (source === 'WEB' && punchType === 'OUT' && rawData?.manualWorkReportCheck === true && active) {
+    const requirement = await require('./work-report.service').requirement(employee, previous, timestamp);
+    if (requirement.required) throw new Error('Submit your daily work report for '+requirement.date+' before clocking out');
+  }
+
   punchType = explicitPunchType || punchType;
 
   let resolvedSessionId = sessionId;

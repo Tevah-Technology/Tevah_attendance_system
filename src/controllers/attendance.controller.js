@@ -811,6 +811,7 @@ async function selfCheckOut(req, res) {
     const {location: validatedLocation, geofence} = require('../utils/geofence').validateForAttendance(req.body, locationRule, 'out');
     const location = await require('../utils/reverse-geocode').enrichWebLocation(validatedLocation);
     const result = await attendanceService.webCheckOut(employeeId, {
+      manualWorkReportCheck: true,
       location,
       ...(geofence ? {geofence} : {}),
       accountId: String(req.user?._id || ''),

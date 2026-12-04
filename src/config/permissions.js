@@ -1,4 +1,5 @@
 const MODULES = [
+  {key:'workreports',name:'Daily Work Reports',permissions:[['workreports.view','View Employee Work Reports'],['workreports.review','Review Employee Work Reports']]},
   { key: 'assets', name: 'Asset Management', permissions: [
     ['assets.view','View Company Assets'], ['assets.create','Register Assets'],
     ['assets.edit','Edit Assets'], ['assets.settings','Manage Asset Categories and Fields'],
